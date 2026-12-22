@@ -177,11 +177,11 @@ const SUPABASE_KEY = "sb_publishable_zY9627DenTJLQif5SuOi1A_jh-whrnA";
   const S = {
     sb: null, ready: false, loadError: false,
     config: { price: 0.64, fixed: 0, name_upper: "בית עליון", name_lower: "בית תחתון", tenant_upper: "", tenant_lower: "" },
-    readings: [], role: null, pin: null,
+    readings: [], role: "owner", pin: "",
     view: "upper", entryMeter: "main", confirmDel: null, busy: false
   };
-  try { const saved = JSON.parse(localStorage.getItem("meters.auth") || "null"); if (saved?.pin && saved?.role) { S.pin = saved.pin; S.role = saved.role; } } catch {}
-  if (S.role && S.role !== "owner") { S.view = S.role; S.entryMeter = S.role; }
+  // open access: no codes, everyone can view and update (owner request 22.12.2026)
+  try { localStorage.removeItem("meters.auth"); } catch {}
 
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
@@ -240,11 +240,7 @@ const SUPABASE_KEY = "sb_publishable_zY9627DenTJLQif5SuOi1A_jh-whrnA";
   function render() { renderWho(); renderSummary(); renderBoard(); renderEntry(); renderLedger(); renderStatus(); }
 
   function renderWho() {
-    $("who").innerHTML = S.role
-      ? `<span class="who-chip">מחובר/ת: <b>${esc(roleName(S.role))}</b></span>
-         ${S.role === "owner" ? `<button class="btn" type="button" data-act="settings">תעריף והגדרות</button>` : ""}
-         <button class="btn" type="button" data-act="logout">יציאה</button>`
-      : `<button class="btn primary" type="button" data-act="login">כניסה עם קוד</button>`;
+    $("who").innerHTML = `<button class="btn" type="button" data-act="settings">תעריף והגדרות</button>`;
   }
 
   function renderSummary() {
@@ -413,9 +409,7 @@ const SUPABASE_KEY = "sb_publishable_zY9627DenTJLQif5SuOi1A_jh-whrnA";
     opening_exists: "כבר יש קריאות למונה הזה, אז זו לא יכולה להיות קריאת פתיחה.", future_date: "אי אפשר להזין תאריך עתידי.", bad_input: "אחד הערכים לא תקין."
   };
   const errText = (e) => { const msg = e?.message || ""; for (const k in ERRORS) if (msg.includes(k)) return ERRORS[k]; return "הפעולה נכשלה. בדוק/י את החיבור ונסה/י שוב."; };
-  function handleAuthError(e) {
-    if (/bad_pin/.test(e?.message || "")) { S.role = null; S.pin = null; try { localStorage.removeItem("meters.auth"); } catch {} render(); }
-  }
+  function handleAuthError() {}
 
   async function rpc(fn, args) {
     const { data, error } = await S.sb.rpc("meters_" + fn, { p_pin: S.pin, ...args });
