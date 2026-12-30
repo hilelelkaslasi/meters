@@ -208,88 +208,51 @@ const SUPABASE_KEY = "sb_publishable_zY9627DenTJLQif5SuOi1A_jh-whrnA";
       return { ...r, reading, price, fixed, prev: { ...prev, reading: Number(prev.reading) }, cons, amount: m === "main" ? null : round2(cons * price + fixed) };
     });
   }
-  // estimated meter value on a date, by linear interpolation between readings
-  function valueAt(m, iso) {
-    const rs = rowsOf(m); if (!rs.length) return null;
-    const t = dayNum(iso);
-    for (let i = 0; i < rs.length; i++) {
-      const ti = dayNum(rs[i].read_on);
-      if (ti === t) return rs[i].reading;
-      if (ti > t) {
-        if (i === 0) return ti - t <= 7 ? rs[0].reading : null;
-        const t0 = dayNum(rs[i - 1].read_on);
-        return rs[i - 1].reading + (rs[i].reading - rs[i - 1].reading) * (t - t0) / (ti - t0);
+  // monthly table from manual readings only: per meter, the last reading entered in each month minus that meter's previous reading
+  const MONTHS = ["ינואר","פברואר","מרץ","אפריל","מאי","יוני","יולי","אוגוסט","ספטמבר","אוקטובר","נובמבר","דצמבר"];
+  function monthRows() {
+    const per = {};
+    for (const m of METERS) {
+      const byMonth = {};
+      for (const r of rowsOf(m)) byMonth[r.read_on.slice(0, 7)] = r; // rows are sorted, so the last one in a month wins
+      per[m] = byMonth;
+    }
+    const months = [...new Set(METERS.flatMap(m => Object.keys(per[m])))].sort();
+    const prevOf = (m, key) => { const ks = Object.keys(per[m]).filter(k => k < key).sort(); return ks.length ? per[m][ks[ks.length - 1]] : null; };
+    return months.map(key => {
+      const c = {};
+      for (const m of METERS) {
+        const r = per[m][key], p = r && prevOf(m, key);
+        c[m] = r && p ? { k: round2(r.reading - Number(p.reading)), from: p.read_on, to: r.read_on } : null;
       }
-    }
-    // after the last reading: accept it if it was taken within a week
-    const lastR = rs[rs.length - 1];
-    return t - dayNum(lastR.read_on) <= 7 ? lastR.reading : null;
-  }
-
-  // like valueAt, but after the last reading continue at that meter's last pace (marked as estimate)
-  function estAt(m, iso) {
-    const rs = rowsOf(m); if (!rs.length) return null;
-    const t = dayNum(iso), last = rs[rs.length - 1];
-    if (t <= dayNum(last.read_on)) {
-      const v = valueAt(m, iso);
-      return v == null ? null : { v, est: !rs.some(r => r.read_on === iso) };
-    }
-    if (rs.length < 2) return null;
-    const p = rs[rs.length - 2], rate = (last.reading - Number(p.reading)) / (dayNum(last.read_on) - dayNum(p.read_on));
-    return { v: last.reading + rate * (t - dayNum(last.read_on)), est: true };
-  }
-  // owner's share for each main-meter period: main − upper − lower
-  function splitRows() {
-    return rowsOf("main").filter(r => r.prev).map(r => {
-      const parts = ["upper", "lower"].map(m => {
-        const a = estAt(m, r.prev.read_on), b = estAt(m, r.read_on);
-        return a && b ? { k: round2(b.v - a.v), est: a.est || b.est } : null;
-      });
-      const ok = parts.every(Boolean);
-      return { from: r.prev.read_on, to: r.read_on, days: dayNum(r.read_on) - dayNum(r.prev.read_on), price: r.price,
-        main: r.cons, up: parts[0], lo: parts[1], mine: ok ? round2(r.cons - parts[0].k - parts[1].k) : null };
-    });
+      const same = c.main && c.upper && c.lower && c.upper.from.slice(0, 7) === c.main.from.slice(0, 7) && c.lower.from.slice(0, 7) === c.main.from.slice(0, 7);
+      return { key, c, mine: same ? round2(c.main.k - c.upper.k - c.lower.k) : null };
+    }).filter(r => METERS.some(m => r.c[m]));
   }
   function renderSplit() {
-    const main = rowsOf("main");
-    if (main.length < 2) { $("split").innerHTML = ""; return; }
-    const start = main[0].read_on, end = main[main.length - 1].read_on;
-    const MONTHS = ["ינואר","פברואר","מרץ","אפריל","מאי","יוני","יולי","אוגוסט","ספטמבר","אוקטובר","נובמבר","דצמבר"];
-    const cuts = [start];
-    let [y, mo] = start.split("-").map(Number);
-    while (true) { mo++; if (mo > 12) { mo = 1; y++; } const iso = `${y}-${String(mo).padStart(2, "0")}-01`; if (iso >= end) break; cuts.push(iso); }
-    cuts.push(end);
-    const d = (m, a, b) => { const x = estAt(m, a), z = estAt(m, b); return x && z ? z.v - x.v : null; };
-    const rows = [];
-    for (let i = 0; i < cuts.length - 1; i++) {
-      const a = cuts[i], b = cuts[i + 1], [yy, mm, dd] = a.split("-").map(Number);
-      const M = d("main", a, b), U = d("upper", a, b), L = d("lower", a, b);
-      let note = "";
-      if (dd !== 1) note = `מ-${fmtDate(a).slice(0, 5)}`;
-      if (i === cuts.length - 2) note = (note ? note + " " : "") + `עד ${fmtDate(b).slice(0, 5)}`;
-      rows.push({ label: `${MONTHS[mm - 1]} ${yy}`, note, M, U, L, me: M != null && U != null && L != null ? M - U - L : null });
-    }
-    const n = (v) => v == null ? "—" : kwh(Math.round(v));
-    const sum = (k) => rows.every(r => r[k] != null) ? rows.reduce((s, r) => s + r[k], 0) : null;
+    const rows = monthRows();
+    if (!rows.length) { $("split").innerHTML = ""; return; }
+    const label = (key) => { const [y, m] = key.split("-").map(Number); return `${MONTHS[m - 1]} ${y}`; };
+    const cell = (x) => x ? `${kwh(x.k)}<span class="calc">${fmtDate(x.from).slice(0, 5)}–${fmtDate(x.to).slice(0, 5)}</span>` : "—";
     const pay = ["upper", "lower"].map(m => {
       let due = 0, paid = 0;
       for (const r of rowsOf(m)) if (r.amount != null) { due += r.amount; if (r.paid) paid += r.amount; }
       return { m, due, paid, left: due - paid };
     });
     $("split").innerHTML = `<h2>צריכה לפי חודש (קוט״ש)</h2>
+      <p class="hint">רק לפי הקריאות שהוזנו. "אני" = כל הבית פחות שני הדיירים, כשכל שלושת המונים נקראו באותם חודשים.</p>
       <div class="tbl-wrap"><table>
         <thead><tr><th>חודש</th><th>כל הבית</th><th>${esc(meterName("upper"))}</th><th>${esc(meterName("lower"))}</th><th>אני</th></tr></thead>
-        <tbody>${rows.map(r => `<tr><td>${r.label}${r.note ? `<span class="calc">${r.note}</span>` : ""}</td>
-          <td>${n(r.M)}</td><td>${n(r.U)}</td><td>${n(r.L)}</td><td class="amt">${n(r.me)}</td></tr>`).join("")}
-          <tr><td><b>סה״כ</b></td><td><b>${n(sum("M"))}</b></td><td><b>${n(sum("U"))}</b></td><td><b>${n(sum("L"))}</b></td><td class="amt">${n(sum("me"))}</td></tr>
+        <tbody>${rows.slice().reverse().map(r => `<tr><td>${label(r.key)}</td>
+          <td>${cell(r.c.main)}</td><td>${cell(r.c.upper)}</td><td>${cell(r.c.lower)}</td>
+          <td class="amt">${r.mine != null ? kwh(r.mine) : "—"}</td></tr>`).join("")}
         </tbody></table></div>
       <h2 style="margin-top:22px">מעקב תשלומים</h2>
       <div class="tbl-wrap"><table>
         <thead><tr><th>דייר</th><th>חייב</th><th>שילם</th><th>נשאר</th></tr></thead>
         <tbody>${pay.map(p => `<tr><td>${esc(meterName(p.m))}${S.config["tenant_" + p.m] ? `<span class="calc">${esc(S.config["tenant_" + p.m])}</span>` : ""}</td>
           <td>${ils(p.due)}</td><td>${ils(p.paid)}</td>
-          <td class="amt" style="color:var(${p.left > 0.005 ? "--due" : "--paid"})">${ils(p.left)}</td></tr>`).join("")}</tbody></table></div>
-      <p class="hint" style="margin:10px 0 0">כשמשהו לא נקרא בדיוק בתחילת החודש, החלוקה לחודשים מחושבת לפי הקריאות שלפני ואחרי.</p>`;
+          <td class="amt" style="color:var(${p.left > 0.005 ? "--due" : "--paid"})">${ils(p.left)}</td></tr>`).join("")}</tbody></table></div>`;
   }
 
   function odo(value, cls = "") {
@@ -324,7 +287,6 @@ const SUPABASE_KEY = "sb_publishable_zY9627DenTJLQif5SuOi1A_jh-whrnA";
 
   function renderBoard() {
     const main = rowsOf("main"), mLast = main[main.length - 1];
-    const sr = splitRows(), mine = sr.length ? sr[sr.length - 1].mine : null;
     const period = (r) => r?.prev ? ` ${fmtDate(r.prev.read_on)}–${fmtDate(r.read_on)}` : "";
     const mainCard = `<button type="button" class="meter" data-view="main" aria-pressed="${S.view === "main"}">
       <div class="meter-head"><div><div class="meter-name">מונה ראשי</div><div class="meter-tag">חברת החשמל · כל הבית</div></div>
@@ -332,7 +294,6 @@ const SUPABASE_KEY = "sb_publishable_zY9627DenTJLQif5SuOi1A_jh-whrnA";
       <div class="main-body">${odo(mLast?.reading, "lg")}
         <div class="main-stats">
           <div>צריכה כוללת${period(mLast)}<b class="num">${mLast?.prev ? kwh(mLast.cons) + " קוט״ש" : "—"}</b></div>
-          <div>מזה שלי (בערך)<b class="num">${mine != null ? kwh(mine) + " קוט״ש" : "—"}</b></div>
         </div></div></button>`;
     const sub = (m) => {
       const rs = rowsOf(m), last = rs[rs.length - 1];
