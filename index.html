@@ -154,6 +154,7 @@ td.mono{font-family:var(--f-mono)}
 
   <div class="summary" id="summary"></div>
   <div class="board" id="board"></div>
+  <section class="card" id="split" style="margin-bottom:18px"></section>
 
   <div class="detail">
     <section class="card" id="entry"></section>
@@ -225,6 +226,59 @@ const SUPABASE_KEY = "sb_publishable_zY9627DenTJLQif5SuOi1A_jh-whrnA";
     return t - dayNum(lastR.read_on) <= 7 ? lastR.reading : null;
   }
 
+  // like valueAt, but after the last reading continue at that meter's last pace (marked as estimate)
+  function estAt(m, iso) {
+    const rs = rowsOf(m); if (!rs.length) return null;
+    const t = dayNum(iso), last = rs[rs.length - 1];
+    if (t <= dayNum(last.read_on)) {
+      const v = valueAt(m, iso);
+      return v == null ? null : { v, est: !rs.some(r => r.read_on === iso) };
+    }
+    if (rs.length < 2) return null;
+    const p = rs[rs.length - 2], rate = (last.reading - Number(p.reading)) / (dayNum(last.read_on) - dayNum(p.read_on));
+    return { v: last.reading + rate * (t - dayNum(last.read_on)), est: true };
+  }
+  // owner's share for each main-meter period: main − upper − lower
+  function splitRows() {
+    return rowsOf("main").filter(r => r.prev).map(r => {
+      const parts = ["upper", "lower"].map(m => {
+        const a = estAt(m, r.prev.read_on), b = estAt(m, r.read_on);
+        return a && b ? { k: round2(b.v - a.v), est: a.est || b.est } : null;
+      });
+      const ok = parts.every(Boolean);
+      return { from: r.prev.read_on, to: r.read_on, days: dayNum(r.read_on) - dayNum(r.prev.read_on), price: r.price,
+        main: r.cons, up: parts[0], lo: parts[1], mine: ok ? round2(r.cons - parts[0].k - parts[1].k) : null };
+    });
+  }
+  function renderSplit() {
+    const rows = splitRows();
+    if (!rows.length) { $("split").innerHTML = ""; return; }
+    const cell = (p) => p ? `${kwh(p.k)}${p.est ? "<span class=\"calc\">משוער</span>" : ""}` : "—";
+    const pct = (k, tot) => tot ? ` <span class="calc">${Math.round(k / tot * 100)}%</span>` : "";
+    const good = rows.filter(r => r.mine != null);
+    const T = good.reduce((a, r) => ({ main: a.main + r.main, up: a.up + r.up.k, lo: a.lo + r.lo.k, mine: a.mine + r.mine,
+      days: a.days + r.days, ils: a.ils + r.mine * r.price }), { main: 0, up: 0, lo: 0, mine: 0, days: 0, ils: 0 });
+    const bad = rows.some(r => r.mine != null && r.mine < 0);
+    const missing = rows.some(r => r.mine == null);
+    $("split").innerHTML = `<h2>החלוקה בבית · כמה צרכתי אני</h2>
+      <p class="hint">לכל תקופה של המונה הראשי: כל הבית פחות שני הדיירים. "משוער" = אין קריאה בדיוק בתאריך, חושב לפי הקצב של אותו מונה.</p>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th>תקופה</th><th>כל הבית</th><th>${esc(meterName("upper"))}</th><th>${esc(meterName("lower"))}</th><th>אני</th><th>אני ליום</th><th>אני בש״ח</th></tr></thead>
+        <tbody>${rows.slice().reverse().map(r => `<tr>
+          <td>${fmtDate(r.from)} – ${fmtDate(r.to)}<span class="calc">${r.days} ימים</span></td>
+          <td>${kwh(r.main)}</td><td>${cell(r.up)}</td><td>${cell(r.lo)}</td>
+          <td class="amt"${r.mine != null && r.mine < 0 ? ' style="color:var(--due)"' : ""}>${r.mine != null ? kwh(r.mine) + pct(r.mine, r.main) : "—"}</td>
+          <td>${r.mine != null ? kwh(round2(r.mine / r.days)) : "—"}</td>
+          <td>${r.mine != null ? ils(r.mine * r.price) : "—"}</td></tr>`).join("")}
+        ${good.length > 1 ? `<tr><td><b>סה״כ</b><span class="calc">${T.days} ימים</span></td><td><b>${kwh(round2(T.main))}</b></td>
+          <td><b>${kwh(round2(T.up))}</b>${pct(T.up, T.main)}</td><td><b>${kwh(round2(T.lo))}</b>${pct(T.lo, T.main)}</td>
+          <td class="amt">${kwh(round2(T.mine))}${pct(T.mine, T.main)}</td><td>${kwh(round2(T.mine / T.days))}</td><td class="amt">${ils(T.ils)}</td></tr>` : ""}
+        </tbody></table></div>
+      ${good.length ? `<p class="hint" style="margin:12px 0 0">בממוצע לחודש (30 ימים): <b>${kwh(Math.round(T.mine / T.days * 30))} קוט״ש</b>, בערך <b>${ils(T.ils / T.days * 30)}</b>.</p>` : ""}
+      ${bad ? `<p class="err" style="margin:10px 0 0">בתקופה מסומנת יצא שהדיירים צרכו יותר מכל הבית. כנראה קריאה שגויה, כדאי לבדוק.</p>` : ""}
+      ${missing ? `<p class="hint" style="margin:10px 0 0">בתקופות עם "—" חסרות קריאות של אחד הדיירים.</p>` : ""}`;
+  }
+
   function odo(value, cls = "") {
     const s = Math.floor(Number(value) || 0).toString().padStart(6, "0");
     return `<span class="odo ${cls}" aria-label="${s} קוט״ש">${[...s].map(c => `<span>${c}</span>`).join("")}<span class="unitlbl">kWh</span></span>`;
@@ -237,7 +291,7 @@ const SUPABASE_KEY = "sb_publishable_zY9627DenTJLQif5SuOi1A_jh-whrnA";
   }
 
   // ---- render
-  function render() { renderWho(); renderSummary(); renderBoard(); renderEntry(); renderLedger(); renderStatus(); }
+  function render() { renderWho(); renderSummary(); renderBoard(); renderSplit(); renderEntry(); renderLedger(); renderStatus(); }
 
   function renderWho() {
     $("who").innerHTML = `<button class="btn" type="button" data-act="settings">תעריף והגדרות</button>`;
@@ -257,14 +311,7 @@ const SUPABASE_KEY = "sb_publishable_zY9627DenTJLQif5SuOi1A_jh-whrnA";
 
   function renderBoard() {
     const main = rowsOf("main"), mLast = main[main.length - 1];
-    let mine = null;
-    if (mLast?.prev) {
-      const parts = ["upper", "lower"].map(m => {
-        const a = valueAt(m, mLast.prev.read_on), b = valueAt(m, mLast.read_on);
-        return a == null || b == null ? null : b - a;
-      });
-      if (parts.every(x => x != null)) mine = round2(mLast.cons - parts[0] - parts[1]);
-    }
+    const sr = splitRows(), mine = sr.length ? sr[sr.length - 1].mine : null;
     const period = (r) => r?.prev ? ` ${fmtDate(r.prev.read_on)}–${fmtDate(r.read_on)}` : "";
     const mainCard = `<button type="button" class="meter" data-view="main" aria-pressed="${S.view === "main"}">
       <div class="meter-head"><div><div class="meter-name">מונה ראשי</div><div class="meter-tag">חברת החשמל · כל הבית</div></div>
