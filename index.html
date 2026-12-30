@@ -229,6 +229,21 @@ const SUPABASE_KEY = "sb_publishable_zY9627DenTJLQif5SuOi1A_jh-whrnA";
       return { key, c, mine: same ? round2(c.main.k - c.upper.k - c.lower.k) : null };
     }).filter(r => METERS.some(m => r.c[m]));
   }
+  function iecTable() {
+    const bills = rowsOf("main").filter(r => r.prev);
+    if (!bills.length) return "";
+    let paid = 0, open = 0;
+    for (const r of bills) if (r.bill != null) { if (r.paid) paid += Number(r.bill); else open += Number(r.bill); }
+    return `<h2 style="margin-top:22px">תשלומים שלי לחברת החשמל</h2>
+      <p class="hint">שולם עד היום <b>${ils(paid)}</b>${open ? ` · ממתין לתשלום <b style="color:var(--due)">${ils(open)}</b>` : ""}</p>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th>תקופה</th><th>קוט״ש</th><th>סכום החשבון</th><th>סטטוס</th></tr></thead>
+        <tbody>${bills.slice().reverse().map(r => `<tr>
+          <td>${fmtDate(r.prev.read_on)} – ${fmtDate(r.read_on)}</td><td>${kwh(r.cons)}</td>
+          <td class="amt">${r.bill != null ? ils(r.bill) : `<button type="button" class="icon-btn" data-bill="${r.id}">הזנת סכום</button>`}</td>
+          <td>${r.bill != null ? `<button type="button" class="pill ${r.paid ? "paid" : "due"}" data-toggle="${r.id}" style="border:0;cursor:pointer">${r.paid ? `שולם${r.paid_on ? " " + fmtDate(r.paid_on) : ""}` : "לא שולם"}</button>` : `<span class="calc">קריאה, לא חשבון</span>`}</td>
+        </tr>`).join("")}</tbody></table></div>`;
+  }
   function renderSplit() {
     const rows = monthRows();
     if (!rows.length) { $("split").innerHTML = ""; return; }
@@ -247,7 +262,8 @@ const SUPABASE_KEY = "sb_publishable_zY9627DenTJLQif5SuOi1A_jh-whrnA";
           <td>${cell(r.c.main)}</td><td>${cell(r.c.upper)}</td><td>${cell(r.c.lower)}</td>
           <td class="amt">${r.mine != null ? kwh(r.mine) : "—"}</td></tr>`).join("")}
         </tbody></table></div>
-      <h2 style="margin-top:22px">מעקב תשלומים</h2>
+      ${iecTable()}
+      <h2 style="margin-top:22px">תשלומים מהדיירים</h2>
       <div class="tbl-wrap"><table>
         <thead><tr><th>דייר</th><th>חייב</th><th>שילם</th><th>נשאר</th></tr></thead>
         <tbody>${pay.map(p => `<tr><td>${esc(meterName(p.m))}${S.config["tenant_" + p.m] ? `<span class="calc">${esc(S.config["tenant_" + p.m])}</span>` : ""}</td>
@@ -452,6 +468,13 @@ const SUPABASE_KEY = "sb_publishable_zY9627DenTJLQif5SuOi1A_jh-whrnA";
       const r = S.readings.find(x => x.id === t.dataset.toggle); if (!r) return;
       try { await rpc("set_paid", { p_id: r.id, p_paid: !r.paid }); toast(!r.paid ? "סומן כשולם" : "סומן כלא שולם"); await load(); }
       catch (e) { handleAuthError(e); toast(errText(e)); }
+      return;
+    }
+    if (t.dataset.bill) {
+      const v = prompt("סכום החשבון של חברת החשמל לתקופה הזו (₪):"); if (v == null) return;
+      const n = Number(String(v).replace(/[^\d.]/g, "")); if (!(n > 0)) { toast("סכום לא תקין"); return; }
+      try { await rpc("set_bill", { p_id: t.dataset.bill, p_bill: n }); toast("הסכום נשמר"); await load(); }
+      catch (e) { toast(errText(e)); }
       return;
     }
     if (t.dataset.del) {
