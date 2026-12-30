@@ -251,32 +251,45 @@ const SUPABASE_KEY = "sb_publishable_zY9627DenTJLQif5SuOi1A_jh-whrnA";
     });
   }
   function renderSplit() {
-    const rows = splitRows();
-    if (!rows.length) { $("split").innerHTML = ""; return; }
-    const cell = (p) => p ? `${kwh(p.k)}${p.est ? "<span class=\"calc\">משוער</span>" : ""}` : "—";
-    const pct = (k, tot) => tot ? ` <span class="calc">${Math.round(k / tot * 100)}%</span>` : "";
-    const good = rows.filter(r => r.mine != null);
-    const T = good.reduce((a, r) => ({ main: a.main + r.main, up: a.up + r.up.k, lo: a.lo + r.lo.k, mine: a.mine + r.mine,
-      days: a.days + r.days, ils: a.ils + r.mine * r.price }), { main: 0, up: 0, lo: 0, mine: 0, days: 0, ils: 0 });
-    const bad = rows.some(r => r.mine != null && r.mine < 0);
-    const missing = rows.some(r => r.mine == null);
-    $("split").innerHTML = `<h2>החלוקה בבית · כמה צרכתי אני</h2>
-      <p class="hint">לכל תקופה של המונה הראשי: כל הבית פחות שני הדיירים. "משוער" = אין קריאה בדיוק בתאריך, חושב לפי הקצב של אותו מונה.</p>
+    const main = rowsOf("main");
+    if (main.length < 2) { $("split").innerHTML = ""; return; }
+    const start = main[0].read_on, end = main[main.length - 1].read_on;
+    const MONTHS = ["ינואר","פברואר","מרץ","אפריל","מאי","יוני","יולי","אוגוסט","ספטמבר","אוקטובר","נובמבר","דצמבר"];
+    const cuts = [start];
+    let [y, mo] = start.split("-").map(Number);
+    while (true) { mo++; if (mo > 12) { mo = 1; y++; } const iso = `${y}-${String(mo).padStart(2, "0")}-01`; if (iso >= end) break; cuts.push(iso); }
+    cuts.push(end);
+    const d = (m, a, b) => { const x = estAt(m, a), z = estAt(m, b); return x && z ? z.v - x.v : null; };
+    const rows = [];
+    for (let i = 0; i < cuts.length - 1; i++) {
+      const a = cuts[i], b = cuts[i + 1], [yy, mm, dd] = a.split("-").map(Number);
+      const M = d("main", a, b), U = d("upper", a, b), L = d("lower", a, b);
+      let note = "";
+      if (dd !== 1) note = `מ-${fmtDate(a).slice(0, 5)}`;
+      if (i === cuts.length - 2) note = (note ? note + " " : "") + `עד ${fmtDate(b).slice(0, 5)}`;
+      rows.push({ label: `${MONTHS[mm - 1]} ${yy}`, note, M, U, L, me: M != null && U != null && L != null ? M - U - L : null });
+    }
+    const n = (v) => v == null ? "—" : kwh(Math.round(v));
+    const sum = (k) => rows.every(r => r[k] != null) ? rows.reduce((s, r) => s + r[k], 0) : null;
+    const pay = ["upper", "lower"].map(m => {
+      let due = 0, paid = 0;
+      for (const r of rowsOf(m)) if (r.amount != null) { due += r.amount; if (r.paid) paid += r.amount; }
+      return { m, due, paid, left: due - paid };
+    });
+    $("split").innerHTML = `<h2>צריכה לפי חודש (קוט״ש)</h2>
       <div class="tbl-wrap"><table>
-        <thead><tr><th>תקופה</th><th>כל הבית</th><th>${esc(meterName("upper"))}</th><th>${esc(meterName("lower"))}</th><th>אני</th><th>אני ליום</th><th>אני בש״ח</th></tr></thead>
-        <tbody>${rows.slice().reverse().map(r => `<tr>
-          <td>${fmtDate(r.from)} – ${fmtDate(r.to)}<span class="calc">${r.days} ימים</span></td>
-          <td>${kwh(r.main)}</td><td>${cell(r.up)}</td><td>${cell(r.lo)}</td>
-          <td class="amt"${r.mine != null && r.mine < 0 ? ' style="color:var(--due)"' : ""}>${r.mine != null ? kwh(r.mine) + pct(r.mine, r.main) : "—"}</td>
-          <td>${r.mine != null ? kwh(round2(r.mine / r.days)) : "—"}</td>
-          <td>${r.mine != null ? ils(r.mine * r.price) : "—"}</td></tr>`).join("")}
-        ${good.length > 1 ? `<tr><td><b>סה״כ</b><span class="calc">${T.days} ימים</span></td><td><b>${kwh(round2(T.main))}</b></td>
-          <td><b>${kwh(round2(T.up))}</b>${pct(T.up, T.main)}</td><td><b>${kwh(round2(T.lo))}</b>${pct(T.lo, T.main)}</td>
-          <td class="amt">${kwh(round2(T.mine))}${pct(T.mine, T.main)}</td><td>${kwh(round2(T.mine / T.days))}</td><td class="amt">${ils(T.ils)}</td></tr>` : ""}
+        <thead><tr><th>חודש</th><th>כל הבית</th><th>${esc(meterName("upper"))}</th><th>${esc(meterName("lower"))}</th><th>אני</th></tr></thead>
+        <tbody>${rows.map(r => `<tr><td>${r.label}${r.note ? `<span class="calc">${r.note}</span>` : ""}</td>
+          <td>${n(r.M)}</td><td>${n(r.U)}</td><td>${n(r.L)}</td><td class="amt">${n(r.me)}</td></tr>`).join("")}
+          <tr><td><b>סה״כ</b></td><td><b>${n(sum("M"))}</b></td><td><b>${n(sum("U"))}</b></td><td><b>${n(sum("L"))}</b></td><td class="amt">${n(sum("me"))}</td></tr>
         </tbody></table></div>
-      ${good.length ? `<p class="hint" style="margin:12px 0 0">בממוצע לחודש (30 ימים): <b>${kwh(Math.round(T.mine / T.days * 30))} קוט״ש</b>, בערך <b>${ils(T.ils / T.days * 30)}</b>.</p>` : ""}
-      ${bad ? `<p class="err" style="margin:10px 0 0">בתקופה מסומנת יצא שהדיירים צרכו יותר מכל הבית. כנראה קריאה שגויה, כדאי לבדוק.</p>` : ""}
-      ${missing ? `<p class="hint" style="margin:10px 0 0">בתקופות עם "—" חסרות קריאות של אחד הדיירים.</p>` : ""}`;
+      <h2 style="margin-top:22px">מעקב תשלומים</h2>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th>דייר</th><th>חייב</th><th>שילם</th><th>נשאר</th></tr></thead>
+        <tbody>${pay.map(p => `<tr><td>${esc(meterName(p.m))}${S.config["tenant_" + p.m] ? `<span class="calc">${esc(S.config["tenant_" + p.m])}</span>` : ""}</td>
+          <td>${ils(p.due)}</td><td>${ils(p.paid)}</td>
+          <td class="amt" style="color:var(${p.left > 0.005 ? "--due" : "--paid"})">${ils(p.left)}</td></tr>`).join("")}</tbody></table></div>
+      <p class="hint" style="margin:10px 0 0">כשמשהו לא נקרא בדיוק בתחילת החודש, החלוקה לחודשים מחושבת לפי הקריאות שלפני ואחרי.</p>`;
   }
 
   function odo(value, cls = "") {
